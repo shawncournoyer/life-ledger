@@ -344,6 +344,22 @@ document.getElementById('form').addEventListener('submit', function (ev) {
 })();
 
 addEventListener('resize', size);
+/* Android keyboard fix. Typing in the app scrolls THIS page to show the field;
+   when the keyboard closes the page can stay scrolled by a few pixels while
+   html and body are overflow:hidden, and taps then land below where you touch
+   (Save dinner hitting a Fitness box). When the keyboard is gone (the visual
+   viewport is full height again), put the page back at the top. Never while
+   the keyboard is up, or the field you are typing in would slide under it. */
+function settle() {
+  var vv = window.visualViewport;
+  if (vv && vv.height < window.innerHeight - 40) return;          // keyboard still up
+  if (window.scrollY || document.documentElement.scrollTop || document.body.scrollTop) {
+    window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+  }
+  size();
+}
+if (window.visualViewport) window.visualViewport.addEventListener('resize', function () { setTimeout(settle, 60); });
+addEventListener('scroll', function () { setTimeout(settle, 60); }, { passive: true });
 addEventListener('orientationchange', function () { setTimeout(size, 150); });
 /* Changing the fragment does not reload the page, so re-read it by hand.
    This is how you swap in a rotated token without clearing site data. */
