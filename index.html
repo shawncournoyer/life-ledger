@@ -5,13 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Life Ledger</title>
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#121212">
+<meta name="theme-color" content="#0d0f12">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
-  html,body{margin:0;padding:0;height:100%;background:#121212;overflow:hidden;
+  /* Same dark glow the app draws behind its glass panels, so launch, the
+     loading skeleton and the app read as one surface. */
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;
+            background:radial-gradient(70% 45% at 0% 0%,rgba(79,193,176,.26),transparent 70%),
+              radial-gradient(65% 45% at 100% 38%,rgba(127,166,232,.22),transparent 70%),
+              radial-gradient(75% 45% at 15% 100%,rgba(232,105,143,.17),transparent 70%),#0d0f12;
             font:14px/1.5 -apple-system,Roboto,system-ui,sans-serif;color:#A39F97}
   /* The app sits in a clipping box. The frame is taller than the box and pulled
      up by BANNER px, so Google's "created by another user" bar is cropped off
@@ -42,6 +47,20 @@
      outranks a plain .hide class. Without this the "no token" overlay stays on
      top of the app, swallowing every tap. */
   .hide{display:none!important}
+  /* Loading skeleton, shown while Google spins up the app (the slow part of a
+     cold launch). It sits over the pane and fades once that pane has loaded. */
+  #boot{position:fixed;inset:0;z-index:5;background:inherit;padding:calc(env(safe-area-inset-top,0px) + 12px) 11px 0;
+        max-width:560px;margin:0 auto;box-sizing:border-box;transition:opacity .25s;pointer-events:none}
+  #boot.gone{opacity:0}
+  #boot .row{display:flex;gap:6px;margin-bottom:10px}
+  #boot .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+  #boot .sk{border-radius:9px;border:1px solid rgba(255,255,255,.07);
+            background:linear-gradient(100deg,rgba(255,255,255,.035) 30%,rgba(255,255,255,.10) 50%,rgba(255,255,255,.035) 70%);
+            background-size:300% 100%;animation:shim 1.3s linear infinite}
+  #boot .nav{position:fixed;left:11px;right:11px;bottom:calc(10px + env(safe-area-inset-bottom,0px));
+             display:flex;gap:5px;max-width:538px;margin:0 auto}
+  @keyframes shim{from{background-position:100% 0}to{background-position:0 0}}
+  @media (prefers-reduced-motion:reduce){#boot .sk{animation:none}}
   /* Crop tuner. Only visible with ?tune=1, and it sits on top of the app so the
      effect of each tap is visible immediately. */
   #tune{position:fixed;left:8px;right:8px;bottom:8px;z-index:9;
@@ -61,6 +80,15 @@
 <body>
 
 <div id="clip" class="hide"></div>
+
+<div id="boot" class="hide" aria-label="Loading">
+  <div class="row"><div class="sk" style="height:22px;width:52%"></div><div style="flex:1"></div><div class="sk" style="height:38px;width:38px"></div></div>
+  <div class="row"><div class="sk" style="height:40px;flex:1"></div><div class="sk" style="height:40px;flex:1"></div><div class="sk" style="height:40px;flex:1"></div><div class="sk" style="height:40px;flex:1"></div></div>
+  <div class="sk" style="height:150px;margin:14px 0 10px"></div>
+  <div class="grid"><div class="sk" style="height:110px"></div><div class="sk" style="height:110px"></div></div>
+  <div class="sk" style="height:190px"></div>
+  <div class="nav"><div class="sk" style="height:52px;flex:1"></div><div class="sk" style="height:52px;flex:1"></div><div class="sk" style="height:52px;flex:1"></div></div>
+</div>
 
 <div id="tune" class="hide">
   <div id="tunetip">
@@ -202,12 +230,27 @@ function makePane(mode, prefetch) {
   f.className = 'pane';
   f.title = 'Life Ledger';
   f.setAttribute('data-mode', mode);
-  f.addEventListener('load', function () { loadedAt[mode] = Date.now(); });
+  f.addEventListener('load', function () {
+    if (blank(f)) return;
+    loadedAt[mode] = Date.now();
+    if (mode === active) booted();
+  });
   frames[mode] = f;
+  /* src before the frame joins the page, so it never sits on about:blank. */
+  f.src = src(mode, prefetch);
   clip.appendChild(f);
   size();
-  f.src = src(mode, prefetch);
   return f;
+}
+
+/* A frame created while this page is still starting up fires a 'load' for
+   its empty about:blank document before the app arrives, even with src set.
+   That is not the app: counting it hid the skeleton at once and started the
+   preloads alongside the pane they were meant to wait for. The real app is
+   cross-origin, so reading its location throws, which is the tell. */
+function blank(f) {
+  try { return f.contentWindow.location.href === 'about:blank'; }
+  catch (e) { return false; }
 }
 
 function lastMode() {
@@ -231,6 +274,25 @@ function showMode(mode) {
     f.src = src(mode, false);
   }
   for (var m in frames) frames[m].classList.toggle('on', m === mode);
+  if (!loadedAt[mode]) booting(); else booted();
+}
+
+/* The skeleton covers a pane that has not finished its first load. A frame
+   that never fires 'load' must not leave it up forever, so it gives way after
+   20s whatever happens; by then the app's own error handling is showing. */
+var bootTimer = null;
+function booting() {
+  var b = document.getElementById('boot');
+  b.classList.remove('hide', 'gone');
+  clearTimeout(bootTimer);
+  bootTimer = setTimeout(booted, 20000);
+}
+function booted() {
+  var b = document.getElementById('boot');
+  clearTimeout(bootTimer);
+  if (b.classList.contains('hide')) return;
+  b.classList.add('gone');
+  setTimeout(function () { if (b.classList.contains('gone')) b.classList.add('hide'); }, 260);
 }
 
 /* The other two modes load quietly once the visible one has painted, one at a
@@ -252,7 +314,8 @@ function prefetchRest() {
     if (i >= rest.length) return;
     var moved = false;
     function go() { if (moved) return; moved = true; setTimeout(function () { next(i + 1); }, 400); }
-    makePane(rest[i], true).addEventListener('load', go);
+    var pf = makePane(rest[i], true);
+    pf.addEventListener('load', function () { if (!blank(pf)) go(); });
     setTimeout(go, 12000);
   })(0);
 }
@@ -269,6 +332,7 @@ function start() {
   if (!TOKEN) {
     document.getElementById('msg').classList.remove('hide');
     clip.classList.add('hide');
+    document.getElementById('boot').classList.add('hide');
     setTimeout(function () { try { document.getElementById('tok').focus(); } catch (e) {} }, 60);
     return;
   }
@@ -286,7 +350,7 @@ function start() {
     prefetched = true;
     var f = frames[want], fired = false;
     function later() { if (!fired) { fired = true; setTimeout(prefetchRest, 800); } }
-    f.addEventListener('load', later);
+    f.addEventListener('load', function () { if (!blank(f)) later(); });
     setTimeout(later, 15000);
   }
 }
