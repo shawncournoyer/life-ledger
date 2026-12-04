@@ -159,6 +159,12 @@ var frames   = {};                 // mode -> iframe
 var loadedAt = {};                 // mode -> ms, for the staleness check
 var active   = '';
 var STALE_MS = 10 * 60 * 1000;     // a pane older than this reloads when shown
+var talk     = {};                 // mode -> app window that said hello (resume check)
+var hidAt    = 0, resumeAt = 0;    // when the app went away / came back
+var checkedAt = {};                // mode -> ms of its last resume check
+var PING_AFTER = 15 * 1000;        // shorter trips than this never freeze
+var PING_WAIT  = 2500;             // a thawing frame can be slow to answer
+var pingN = 0, pingWait = {};
 
 /* Parameters are read from the query string AND the fragment. Both, because
    some mobile paste targets percent-encode a "#" into the path, which is a 404
@@ -270,11 +276,11 @@ function showMode(mode) {
   active = mode;
   try { localStorage.setItem('llMode', mode); } catch (e) {}
   var f = frames[mode] || makePane(mode, false);
-  if (loadedAt[mode] && Date.now() - loadedAt[mode] > STALE_MS) {
-    f.src = src(mode, false);
-  }
+  if (loadedAt[mode] && Date.now() - loadedAt[mode] > STALE_MS) reload(mode);
   for (var m in frames) frames[m].classList.toggle('on', m === mode);
   if (!loadedAt[mode]) booting(); else booted();
+  /* A hidden pane froze along with the rest while the app was away. */
+  if (loadedAt[mode] && (checkedAt[mode] || 0) < resumeAt) check(mode);
 }
 
 /* The skeleton covers a pane that has not finished its first load. A frame
@@ -430,6 +436,61 @@ addEventListener('orientationchange', function () { setTimeout(size, 150); });
 addEventListener('hashchange', function () { loadToken(); start(); });
 start();
 
+/* ---- coming back from the background ----------------------------------
+   Phones freeze or drop a backgrounded app's frames (Chrome on Android
+   and iOS Safari both do), and the app lives in a
+   cross-origin frame this page cannot inspect. Coming back, the last picture
+   is still on screen but nothing in it answers: the mode buttons are in that
+   frame, so you cannot even switch away. The staleness reload only ran on a
+   switch, so nothing ever rescued it.
+
+   So on return: a pane past STALE_MS reloads outright (its data is old
+   anyway). A younger one is pinged, and if it does not answer it is
+   reloaded behind the skeleton. Only panes that have said hello are pinged,
+   because an older app version cannot answer and must not be reloaded on
+   every return. The app is two frames down, so the ping goes to the window
+   that sent the hello, not to the iframe. */
+
+function reload(mode) {
+  var f = frames[mode];
+  if (!f) return;
+  delete loadedAt[mode];
+  delete talk[mode];
+  f.src = src(mode, false);
+  if (mode === active) booting();
+}
+
+function check(mode) {
+  checkedAt[mode] = Date.now();
+  if (!frames[mode] || !loadedAt[mode]) return;          // still loading: leave it
+  if (Date.now() - loadedAt[mode] > STALE_MS) return reload(mode);
+  var w = talk[mode];
+  if (!w) return;
+  var n = ++pingN;
+  pingWait[n] = setTimeout(function () {
+    delete pingWait[n];
+    if (talk[mode] === w) reload(mode);                   // same document, no answer
+  }, PING_WAIT);
+  try { w.postMessage({ app: 'lifeledger', ping: n }, '*'); } catch (e) {}
+}
+
+function resumed() {
+  var away = hidAt ? Date.now() - hidAt : 0;
+  hidAt = 0;
+  if (away >= PING_AFTER) resumeAt = Date.now();
+  if (away >= PING_AFTER && active) setTimeout(function () { check(active); }, 300);
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden') { if (!hidAt) hidAt = Date.now(); }
+  else resumed();
+});
+addEventListener('pagehide', function () { if (!hidAt) hidAt = Date.now(); });
+addEventListener('pageshow', function (e) { if (e.persisted) resumed(); });
+/* Chrome (Android especially) freezes background pages outright and fires
+   'freeze' / 'resume' around it, sometimes without a visibility change. */
+document.addEventListener('freeze', function () { if (!hidAt) hidAt = Date.now(); });
+document.addEventListener('resume', resumed);
+
 /* The app's mode buttons post up here instead of navigating, because a normal
    link with target=_top would replace THIS page with script.google.com and the
    banner would be right back. Only messages from Google's own origins are
@@ -453,7 +514,13 @@ function trusted(origin) {
 addEventListener('message', function (e) {
   if (!trusted(e.origin)) return;
   var d = e.data;
-  if (!d || d.app !== 'lifeledger' || MODES.indexOf(d.v) === -1) return;
+  if (!d || d.app !== 'lifeledger') return;
+  if (d.pong) {                                         // alive: cancel its reload
+    if (pingWait[d.pong]) { clearTimeout(pingWait[d.pong]); delete pingWait[d.pong]; }
+    return;
+  }
+  if (d.hello) { if (MODES.indexOf(d.hello) !== -1 && e.source) talk[d.hello] = e.source; return; }
+  if (MODES.indexOf(d.v) === -1) return;
 
   /* Answer first, switch second. The app cannot see whether a wrapper is up
      here (a cross-origin parent cannot be inspected), so it waits for this
